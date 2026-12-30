@@ -112,18 +112,18 @@ class WikiStore:
         path = self.pages_dir / f"{slug}.md"
         if not path.is_file():
             return None
-        return parse_page(slug, path.read_text())
+        return parse_page(slug, path.read_text(encoding="utf-8"))
 
     def save_page(self, page: Page) -> None:
         self.pages_dir.mkdir(parents=True, exist_ok=True)
-        (self.pages_dir / f"{page.slug}.md").write_text(page.render())
+        (self.pages_dir / f"{page.slug}.md").write_text(page.render(), encoding="utf-8")
 
     def list_pages(self) -> list[Page]:
         if not self.pages_dir.is_dir():
             return []
         pages = []
         for path in sorted(self.pages_dir.glob("*.md")):
-            pages.append(parse_page(path.stem, path.read_text()))
+            pages.append(parse_page(path.stem, path.read_text(encoding="utf-8")))
         return pages
 
     def _merge_related(self, page: Page, links: list[str]) -> None:
@@ -204,7 +204,7 @@ class WikiStore:
             lines.append(f"- [[{p.slug}]]{summary} (updated {p.updated})")
         lines.append("")
         self.root.mkdir(parents=True, exist_ok=True)
-        self.index_path.write_text("\n".join(lines))
+        self.index_path.write_text("\n".join(lines), encoding="utf-8")
 
     def index_summary(self) -> str:
         pages = self.list_pages()
@@ -217,7 +217,7 @@ class WikiStore:
         self.root.mkdir(parents=True, exist_ok=True)
         project = Path(cwd).name if cwd else "?"
         line = f"- {date} · `{project}` · {entry} (session {short_session_id(session_id)})"
-        with self.log_path.open("a+") as fh:
+        with self.log_path.open("a+", encoding="utf-8") as fh:
             if checkpoint is not None:
                 # A previous attempt can have appended the log before its cursor save failed.
                 identity = json.dumps([session_id, *checkpoint]).encode()

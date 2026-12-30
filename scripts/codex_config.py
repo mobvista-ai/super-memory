@@ -148,9 +148,12 @@ def _write_verified(cfg, text, expect):
     except OSError:
         backup = None
     fd, tmp = tempfile.mkstemp(dir=str(cfg.parent), prefix=cfg.name + ".")
-    with os.fdopen(fd, "w") as f:
-        f.write(text)
-    os.replace(tmp, cfg)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, cfg)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
     msg = f"[super-memory] 已更新 {cfg}"
     if backup:
         msg += f"（备份: {backup}）"
@@ -193,12 +196,12 @@ def cmd_install(cfg, mem):
     if not cfg.exists():
         cfg.parent.mkdir(parents=True, exist_ok=True)
         cfg.write_text(
-            f"{MARK_START}\n[{TABLE}]\n{KEY} = [{_toml_str(mem)}]\n{MARK_END}\n"
+            f"{MARK_START}\n[{TABLE}]\n{KEY} = [{_toml_str(mem)}]\n{MARK_END}\n", encoding="utf-8"
         )
         print(f"[super-memory] 已创建 {cfg} 并放行 {mem}")
         return 0
 
-    text = cfg.read_text()
+    text = cfg.read_text(encoding="utf-8-sig")
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as e:
@@ -233,14 +236,14 @@ def cmd_install(cfg, mem):
     rc = _write_verified(cfg, "\n".join(lines) + "\n", expect)
     if rc == 0:
         print(f"[super-memory] 已放行记忆目录 {mem}（codex 沙箱可直接读写，记忆更新不触发审批）")
-        _warn_posture(tomllib.loads(cfg.read_text()))
+        _warn_posture(tomllib.loads(cfg.read_text(encoding="utf-8-sig")))
     return rc
 
 
 def cmd_remove(cfg, mem):
     if not cfg.exists():
         return 0
-    text = cfg.read_text()
+    text = cfg.read_text(encoding="utf-8-sig")
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError:
@@ -281,7 +284,7 @@ def cmd_remove(cfg, mem):
     expect.mem = mem
     rc = _write_verified(cfg, new_text, expect)
     if rc == 0:
-        if cfg.exists() and not cfg.read_text().strip():
+        if cfg.exists() and not cfg.read_text(encoding="utf-8-sig").strip():
             cfg.unlink()
         print(f"[super-memory] 已从 {KEY} 移除 {mem}")
     return rc

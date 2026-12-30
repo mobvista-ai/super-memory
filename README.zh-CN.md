@@ -61,7 +61,7 @@ super-memory 给 AI agent 装上**跨会话、跨 harness 的长期记忆**：ag
 **蒸馏零额外成本。**
 
 - 「判断什么值得记」由后台 worker 完成，沿用你已付费的 harness 订阅，不需要额外申请和保管 LLM API key
-- 新任务自动召回；普通会话静默后由 launchd / cron 自动批量消化，主对话不额外调用 LLM；「记住 / 纠正」等显式请求仍立即写入
+- 新任务自动召回。定时任务在会话静默后批量蒸馏，主对话不额外调用 LLM。「记住 / 纠正」等显式请求仍立即写入。
 
 **确定性与可控性。**
 
@@ -75,7 +75,7 @@ super-memory 给 AI agent 装上**跨会话、跨 harness 的长期记忆**：ag
 普通对话：只写原有会话日志，主链路零额外 LLM
                   │
                   ▼
-launchd / cron 每 5 分钟本地检查
+定时任务每 5 分钟本地检查
   ├─ 无新增或会话仍活跃：退出，零 token
   └─ 会话静默 10 分钟：启动后台 worker 批量消化
                   │
@@ -113,9 +113,9 @@ supermemory apply ──► ~/.super-memory/wiki/
 <summary>Agent 执行细节</summary>
 
 1. 检查 Python >= 3.11。优先下载并解压 [main.zip](https://github.com/chaocai2001/super-memory/archive/refs/heads/main.zip)，无需 Git；需要更新现有仓库时再用 Git。安装目录已存在时，不要删除或覆盖，先询问用户。
-2. 在安装目录运行 `./install.sh`，自动为本机检测到的所有 harness 安装。
-3. macOS 的 launchd 任务由安装脚本自动注册：每 5 分钟检查，静默 10 分钟后消化，登录与睡眠唤醒后补跑。Linux 经用户确认后用周期 cron + `@reboot` 执行 `scripts/digest.sh`。运行 `.venv/bin/supermemory status` 验证 CLI，并检查定时任务是否已生效。
-4. 安装加载时可能先做一次最多 5 个会话的常规补跑；大规模首次回灌仍需询问用户。确认后运行 `scripts/digest.sh --max-sessions 500`，检查 `~/.super-memory/digest.log`，最后汇报安装、定时任务和首次蒸馏结果。
+2. 在安装目录执行一条命令。macOS 和 Linux 用 `./install.sh`，原生 Windows PowerShell 用 `py -3 .\install.py`。安装器为检测到的 harness 安装 Skill，并以当前用户启用定时蒸馏。
+3. 检查定时任务状态和 `~/.super-memory/digest.log` 的第一条运行记录。Agent Runtime 还要核对 Pod 重建时是否配置了启动命令。
+4. 第一次定时检查可处理最多 5 个静默会话。大规模历史回灌单独征询用户，确认后运行已安装的 `supermemory digest --max-sessions 500` 并汇报结果。
 
 </details>
 
@@ -124,7 +124,7 @@ supermemory apply ──► ~/.super-memory/wiki/
 已经安装过的，把下面这句话发给你的 Agent：
 
 ```text
-请更新本机已安装的 super-memory：先定位安装目录，保留我的配置、~/.super-memory 记忆数据和本地修改；如果是 Git 仓库，从 https://github.com/chaocai2001/super-memory 拉取最新 main，否则先询问我更新方式。然后运行 ./install.sh 更新本机接入和定时任务，最后用 .venv/bin/supermemory status 验证。不要强行覆盖本地修改；如有冲突先问我。
+请更新本机已安装的 super-memory。先定位安装目录，保留我的配置、~/.super-memory 记忆数据和本地修改。如果是 Git 仓库，从 https://github.com/chaocai2001/super-memory 拉取最新 main，否则先问我更新方式。按项目文档运行适合本机系统的安装命令，检查定时任务并用已安装的 supermemory status 验证。如有冲突先问我。
 ```
 
 ### 手动安装
@@ -139,15 +139,25 @@ cd super-memory
 ./install.sh --harness=claude       # 只装 Claude Code
 ```
 
-安装脚本会依次完成：
+原生 Windows 在安装目录用 PowerShell 执行：
 
-1. 创建 `.venv` 并安装 `supermemory` CLI
-2. 按 harness 安装 skill（codex → `~/.codex/skills/super-memory/`；opencode → `~/.config/opencode/skills/super-memory/`；Kimi Code → `${KIMI_CODE_HOME:-~/.kimi-code}/skills/super-memory/`；Claude Code → `${CLAUDE_CONFIG_DIR:-~/.claude}/skills/super-memory/`；触发词：记忆 / 消化积压 / 沉淀记忆 / remember / recall）
-3. 向对应全局指令文件追加记忆协议块（codex `~/.codex/AGENTS.md`；opencode `~/.config/opencode/AGENTS.md`；Kimi Code `${KIMI_CODE_HOME:-~/.kimi-code}/AGENTS.md`；Claude Code `${CLAUDE_CONFIG_DIR:-~/.claude}/CLAUDE.md`；幂等，带标记注释，可安全重装）
-4. 【仅 codex】把 `~/.super-memory` 合并进 `~/.codex/config.toml` 的 `[sandbox_workspace_write].writable_roots`（幂等；让 codex 沙箱直接可写记忆目录，记忆更新不触发审批，规避 auto_review 审批服务 503）
-5. 注册 launchd 定时任务 `com.supermemory.digest`（每 5 分钟检查、会话静默 10 分钟后消化，登录/唤醒后补跑；`./install.sh --no-launchd` 可跳过）
+```powershell
+py -3 .\install.py
+```
 
-要求：macOS（launchd 定时任务）；Linux 下 skill 与协议照常工作，定时消化可自行用 cron 跑 `scripts/digest.sh`。
+安装器创建 `.venv`，安装 CLI 和各 harness 的 Skill，写入召回协议并启用定时任务。普通 Codex 安装还会把记忆目录合并到 `writable_roots`。需要只装 CLI 和 Skill 时传 `--no-scheduler`，旧参数 `--no-launchd` 也可用。蒸馏需要 Python 3.11 或更新版本、`venv` 和已配置模型的 harness CLI。
+
+### Agent Runtime
+
+在 PVC 上的安装目录执行 `./install.sh`，定时任务会在当前 Pod 启动。运行时只读挂载 Codex 全局指令时，安装器将召回协议写入 `$CODEX_CWD/AGENTS.md`，使用平台下发的 Codex 配置。
+
+要让任务在 Pod 重建后恢复，由容器启动流程调用下面的命令。使用 PVC 上的实际安装目录，重建时使用相同的 `HOME` 和 harness 配置。命令会恢复已启用的任务并退出，容器继续启动。
+
+```bash
+if [ -f /app/super-memory-main/install.py ]; then
+    bash /app/super-memory-main/install.sh --resume
+fi
+```
 
 ## 使用
 
@@ -195,22 +205,24 @@ launchctl kickstart gui/$(id -u)/com.supermemory.digest  # 立即触发
 launchctl print gui/$(id -u)/com.supermemory.digest      # 查看状态
 ```
 
+Windows 可在 PowerShell 手动检查一轮，并查看定时任务和日志：
+
+```powershell
+& .\.venv\Scripts\supermemory.exe digest --idle-seconds 600 --max-sessions 5
+Get-ScheduledTask -TaskName 'SuperMemoryDigest-*' | Get-ScheduledTaskInfo
+Get-Content "$env:USERPROFILE\.super-memory\digest.log" -Tail 30
+```
+
 - Codex 子会话按 `subagent_history_start_ordinal` 跳过继承的历史记录，保留子会话自己的内容。OpenCode 只提交新增或变化的消息内容，改标题不会重复蒸馏。首次升级时，旧游标按消息和分段的时间戳建立指纹基线。此后同一毫秒内的编辑也能被识别。
-- `digest.sh` 是调度器：无 ready backlog 直接退出（零 token 消耗）；有积压时按 codex → opencode → Kimi Code → Claude Code 的顺序选择 worker。Codex 使用 `--ephemeral`，Claude 使用 `--no-session-persistence`；所有 worker 的首条提示统一以 `super-memory digest` 开头。解析器同时识别历史 worker 提示，OpenCode 还保留标题识别；Codex 和 OpenCode 连同 worker 的派生会话一起排除。过滤在日志发现阶段执行，对 `pending` 和 `ingest` 以及已有游标都生效。
+- `supermemory digest` 每次蒸馏一轮。无 ready backlog 直接退出（零 token 消耗）；有积压时按 codex → opencode → Kimi Code → Claude Code 的顺序选择 worker。Codex 使用 `--ephemeral`，Claude 使用 `--no-session-persistence`；所有 worker 的首条提示统一以 `super-memory digest` 开头。解析器同时识别历史 worker 提示，OpenCode 还保留标题识别；Codex 和 OpenCode 连同 worker 的派生会话一起排除。过滤在日志发现阶段执行，对 `pending` 和 `ingest` 以及已有游标都生效。
 - [Super-RSI](https://github.com/chaocai2001/super-rsi) 的内部评审、修订与专用学习会话也会排除：首条真实任务以 `super-rsi review` / `super-rsi learning` 开头，或终端工具调用 `super-rsi auto`，整条会话都会跳过。独立和合并的上下文消息会先被剥离，再查找真实任务；OpenCode 同时识别 JSON 字符串和以双引号包裹的多行工作提示。已有增量游标不会绕过过滤。普通讨论、打印示例、工具输出和普通会话中后续出现的前缀不触发排除。
 - 命令检测读取原始工具参数，长参数不会因转录截断而漏过；OpenCode 同时检查内联、外部 part 与新旧 SQLite 记录。Codex 和 OpenCode 连同多级派生会话一起排除。`apply` 复查旧检查点的原始日志及发现结果，阻止被排除会话写入 wiki 或推进其游标。检测使用本项目内的纯解析器，不依赖 [Super-RSI](https://github.com/chaocai2001/super-rsi) 安装或调用其 CLI；无法静态识别的动态调用应在专用学习会话的首条真实任务中使用 `super-rsi learning` 前缀。历史已写入的记忆不会自动删除。
 - `SM_DIGEST_WORKER=opencode` 可指定首选消化 worker；支持 `auto`（默认）、`codex`、`opencode`、`kimi`、`claude`。每个 harness 每轮最多尝试三次，任一尝试成功即停止；第三次失败后切换其他已安装的 harness，并沿用各自的 CLI 和模型配置。所有错误使用同一重试规则，不再单独识别配额耗尽。日志来源仍自动覆盖所有 harness。可用 `OPENCODE_MODEL=provider/model` 固定 OpenCode 后台模型；worker 选择、`OPENCODE_BIN` 和 `OPENCODE_MODEL` 在重新安装 launchd 配置时保留。
 - 同一 worker 第一次、第二次失败后分别等待 5 分钟、15 分钟再重试，第三次失败后立即切换；可用 `SM_DIGEST_RETRY_BACKOFF_SECONDS=300,900` 调整。重试期间保留单实例锁，会话处理上限在重试和切换之间共享。失败次数不跨轮次保存，下一轮重新从首选 worker 开始；历史 `digest-quota.json` 不再使用。单独运行 `digest_<harness>.sh` 不经过调度器，也不执行重试或跨 harness 切换。
-- macOS：`StartCalendarInterval` 每 5 分钟触发，睡眠唤醒后合并补跑；`RunAtLoad=true` 在登录/加载后补跑。默认 `SM_DIGEST_IDLE_SECONDS=600`，活跃会话只推迟、不推进游标
-- Linux：经用户确认后配置以下 cron（把 `REPO_DIR` 替换为安装目录）；`@reboot` 负责关机后的补跑，单实例锁避免与周期任务重叠：
-
-  ```cron
-  */5 * * * * SM_DIGEST_IDLE_SECONDS=600 SM_DIGEST_MAX_SESSIONS=5 /bin/bash REPO_DIR/scripts/digest.sh >> "$HOME/.super-memory/digest.log" 2>&1
-  @reboot SM_DIGEST_IDLE_SECONDS=600 SM_DIGEST_MAX_SESSIONS=5 /bin/bash REPO_DIR/scripts/digest.sh >> "$HOME/.super-memory/digest.log" 2>&1
-  ```
-
-- 每轮消化量：launchd/cron 默认最多 5 个会话；手工执行默认最多 50 个，`--max-sessions N` 仅对本次运行生效。也可用 `SM_DIGEST_MAX_SESSIONS` 或 `SM_DIGEST_BATCHES`（默认 10 批 × 5 会话）调整
-- 互斥：定时和手工 `digest.sh` 共用 `~/.super-memory/digest.lock`；已有 worker 运行时，新触发直接退出
+- macOS 使用 `com.supermemory.digest`。Linux VM 优先注册 systemd 用户定时器，可用 `systemctl --user list-timers supermemory-digest.timer` 查询。也支持已在运行的 cron，通过 `crontab -l` 查看项目管理的条目。systemd 用户定时器随用户管理器启动，无人登录时运行需要启用 linger。升级前配置过手工 cron 的用户可以移除旧条目。
+- Windows 任务计划程序以 harness 所属用户运行，登录时补跑，在线时每 5 分钟检查。Agent Runtime 随 Pod 生命周期运行，重建时从 PVC 读取已有进度。
+- 定时任务每轮最多处理 5 个静默满 10 分钟的会话。手工运行默认最多 50 个，可用 `--max-sessions N` 或 `SM_DIGEST_MAX_SESSIONS` 调整。
+- 定时和手工蒸馏共用 `~/.super-memory/digest.lock`。已有 worker 运行时，新触发直接退出。
 - 日志：`~/.super-memory/digest.log`
 - codex CLI 定位顺序：`CODEX_BIN` 环境变量 → PATH → `/Applications/ChatGPT.app/Contents/Resources/codex`；Kimi CLI 定位顺序：`KIMI_BIN` 环境变量 → PATH → `${KIMI_CODE_HOME:-~/.kimi-code}/bin/kimi`；Claude CLI 定位顺序：`CLAUDE_BIN` 环境变量 → PATH → `~/.local/bin/claude`
 - opencode CLI 定位顺序：`OPENCODE_BIN` 环境变量 → PATH → `~/.opencode/bin/opencode`，支持定时任务的精简 PATH。
@@ -223,6 +235,7 @@ launchctl print gui/$(id -u)/com.supermemory.digest      # 查看状态
   wiki/index.md          # 全局索引，由 front-matter 自动重建
   wiki/log.md            # 会话时间线
   state.json             # 增量游标（codex/Kimi Code/Claude Code=字节偏移，opencode=消息内容指纹和活动时间；删除后全量重扫）
+  schedule.json          # 定时任务设置与 CLI 路径
   digest.log             # 定时任务日志
   digest.lock            # 定时/手工调度单实例锁（文件可长期存在，锁由进程持有）
 ```
@@ -232,12 +245,14 @@ launchctl print gui/$(id -u)/com.supermemory.digest      # 查看状态
 ## 卸载
 
 ```bash
-./uninstall.sh                        # 移除 launchd 任务、各 harness 的 skill/协议块与 codex 沙箱放行（保留记忆数据）
+./uninstall.sh                        # 移除定时任务和 harness 集成，保留记忆数据
 ./uninstall.sh --harness opencode     # 只移除 opencode 集成
 ./uninstall.sh --harness=kimi         # 只移除 Kimi Code 集成
 ./uninstall.sh --harness=claude       # 只移除 Claude Code 集成
 ./uninstall.sh --purge                # 连同 ~/.super-memory 记忆数据与 .venv 一起删除
 ```
+
+Windows 用 `py -3 .\install.py --uninstall`。完整卸载时加 `--purge` 可一并删除记忆数据和虚拟环境。
 
 ## 故障排查
 
@@ -249,9 +264,9 @@ launchctl print gui/$(id -u)/com.supermemory.digest      # 查看状态
 | Kimi Code 会话没被消化 | 确认安装时包含了 Kimi Code（`./install.sh --harness=kimi`）；用 `supermemory pending --source kimi` 查看积压。自定义数据目录时设置 `KIMI_CODE_HOME` 或传 `--kimi-home`；只解析主 Agent 的 `agents/main/wire.jsonl`，子 Agent 和消化 worker 会话会有意跳过 |
 | Claude Code 会话没被消化 | 确认安装时包含了 Claude Code（`./install.sh --harness=claude`）；用 `supermemory pending --source claude` 查看积压。自定义数据目录时设置 `CLAUDE_CONFIG_DIR` 或传 `--claude-home`；只解析 `projects/*/*.jsonl` 中的主 Agent 内容，sidechain 与消化 worker 会话会有意跳过 |
 | Claude Code 更新记忆时报 401「API Key invalid or expired」 | 通常是误调用了 `supermemory ingest`：它使用独立的 OpenAI 兼容 API 凭证，不复用 Claude Code 的 OAuth 或 `apiKeyHelper`。交互会话应只走 Skill 协议二的 `pending → ops → apply`，不要调用 `ingest`，无需额外 API key；若确需使用 `ingest`，则更新 `SUPER_MEMORY_BASE_URL/API_KEY/MODEL` |
-| 定时任务没跑 | `launchctl print gui/$(id -u)/com.supermemory.digest` 看 last exit code；查 `~/.super-memory/digest.log` |
-| 仓库移动了位置 | 重跑 `./install.sh`（幂等，会刷新所有绝对路径） |
-| 想重建全部记忆 | 删除 `~/.super-memory/state.json`（重扫历史）或整个 `~/.super-memory/`（连 wiki 一起重来） |
+| 定时任务没跑 | 查看所在平台的任务状态和 `~/.super-memory/digest.log`，确认调度用户能找到 harness CLI 和模型配置。 |
+| 仓库移动了位置 | 重建虚拟环境并重跑安装器，更新定时任务路径。Agent Runtime 同时更新容器启动命令。 |
+| 想重建全部记忆 | 删除 `~/.super-memory/state.json` 可重扫历史。需要同时重建 Wiki 时，用 `--purge` 完整卸载后重新安装。 |
 
 ## 仓库结构
 
@@ -265,7 +280,8 @@ src/super_memory/      # CLI 实现（标准库，零依赖）
   wiki.py              #   页面/index/log 落盘
   search.py            #   关键词检索与记忆块渲染
   distill.py           #   OpenAI 兼容 API 蒸馏（ingest 备选路径；LLM 配置 env → codex/opencode/Kimi Code 配置回落）
-  cli.py               #   pending/apply/inject/search/status/ingest
+  cli.py               #   CLI 命令，包括 digest
+  digest.py            #   每轮蒸馏入口
 codex/                 # codex harness 模板
   SKILL.md             #   codex skill（安装时渲染绝对路径）
   AGENTS.snippet.md    #   codex AGENTS.md 协议块模板
@@ -279,20 +295,17 @@ claude/                # Claude Code harness 模板
   SKILL.md
   CLAUDE.snippet.md
 scripts/
-  digest.sh            # 定时消化调度器（launchd 入口）
-  digest_codex.sh      # codex 消化 worker
-  digest_opencode.sh   # opencode 消化 worker
-  digest_kimi.sh       # Kimi Code 消化 worker
-  digest_claude.sh     # Claude Code 消化 worker
+  digest*.sh           # Unix 蒸馏入口
+  schedule.py          # 定时任务注册与 Pod 恢复
   codex_config.py      # config.toml 沙箱放行幂等合并（install/uninstall 共用）
-  com.supermemory.digest.plist  # launchd 模板
-install.sh / uninstall.sh   # --harness codex|opencode|kimi|claude|all
+install.py             # 跨平台安装与卸载入口
+install.sh / uninstall.sh   # Unix 入口
 ```
 
 ## 设计边界（有意不做）
 
 - 无向量数据库/embedding——关键词检索（支持一次传多个改写查询，由 LLM 调用方做语义桥接）在页面量级内足够，`search.py` 留作扩展点
-- harness 适配隔离——每个 harness 独立成 `parser_<harness>.py` + `<harness>/` 模板 + `digest_<harness>.sh`，互不引用；新增 harness 照此加文件即可
+- 每个 harness 使用自己的解析器和 Skill 模板，共用蒸馏入口调用已安装的 CLI。
 - 无 Web UI——wiki 就是 markdown
 
 ## License

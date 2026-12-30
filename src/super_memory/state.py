@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-import fcntl
 import json
 from contextlib import contextmanager
 from pathlib import Path
+
+from .locks import file_lock
 
 DEFAULT_STATE_DIR = Path.home() / ".super-memory"
 
@@ -23,7 +24,7 @@ class State:
 
     def _load(self) -> None:
         try:
-            data = json.loads(self.path.read_text())
+            data = json.loads(self.path.read_text(encoding="utf-8-sig"))
         except FileNotFoundError:
             return
         except (OSError, ValueError) as e:
@@ -44,14 +45,12 @@ class State:
     @contextmanager
     def locked(cls, path: Path):
         """Hold the cursor lock across a wiki update and its acknowledgment."""
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.with_suffix(".lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        with file_lock(path.with_suffix(".lock")):
             state = cls(path)
             yield state
             if state.files != state._original:
                 tmp = path.with_suffix(".tmp")
-                tmp.write_text(json.dumps({"files": state.files}, indent=2, ensure_ascii=False))
+                tmp.write_text(json.dumps({"files": state.files}, indent=2, ensure_ascii=False), encoding="utf-8")
                 tmp.replace(path)
 
     def save(self) -> None:

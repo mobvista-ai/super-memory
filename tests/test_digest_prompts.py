@@ -1,9 +1,11 @@
 import json
+import os
 import unittest
 
 import test_digest_worker
 
 
+@unittest.skipIf(os.name == "nt", "exercises the Unix compatibility scripts")
 class DigestPromptTests(unittest.TestCase):
     def setUp(self):
         self.fixture = test_digest_worker.DigestWorkerTests()

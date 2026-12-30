@@ -1,4 +1,4 @@
-"""CLI entry point: supermemory ingest / pending / apply / search / inject / status."""
+"""Command-line interface for recalling and distilling memory."""
 
 from __future__ import annotations
 
@@ -12,7 +12,9 @@ from datetime import date as date_type
 from pathlib import Path
 
 from . import parser_claude, parser_codex, parser_kimi, parser_opencode
+from .digest import digest
 from .distill import DistillError, distill, load_config, validate_ops
+from .harnesses import WORKERS
 from .search import build_injection, search
 from .state import DEFAULT_STATE_DIR, State, StateError
 from .session_filter import is_rsi_checkpoint
@@ -305,7 +307,11 @@ def cmd_pending(args) -> int:
             "deferred_sessions": deferred,
             "sessions": pending,
         }
-        print(json.dumps(out, ensure_ascii=False, indent=2))
+        text = json.dumps(out, ensure_ascii=False, indent=2)
+        if getattr(args, "output", None):
+            Path(args.output).expanduser().write_text(text + "\n", encoding="utf-8")
+        else:
+            print(text)
     else:
         if deferred:
             print(f"{deferred} active session(s) deferred until idle", file=sys.stderr)
@@ -440,8 +446,8 @@ def cmd_apply(args) -> int:
     state_path = Path(args.state_dir) / "state.json"
 
     try:
-        ops_data = json.loads(Path(args.ops).read_text() if args.ops != "-" else sys.stdin.read())
-        checkpoint = json.loads(Path(args.checkpoint).read_text())
+        ops_data = json.loads(Path(args.ops).read_text(encoding="utf-8-sig") if args.ops != "-" else sys.stdin.read())
+        checkpoint = json.loads(Path(args.checkpoint).read_text(encoding="utf-8-sig"))
         sessions_meta = _checkpoint_sessions(checkpoint)
         if not isinstance(ops_data, dict):
             raise ValueError("ops must be an object")
@@ -534,6 +540,10 @@ def cmd_status(args) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if sys.platform == "win32":
+        for stream in (sys.stdout, sys.stderr):
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(
         prog="supermemory",
         description="Distill AI agent (codex / opencode / Kimi Code / Claude Code) session logs into an LLM-curated memory wiki.",
@@ -563,6 +573,7 @@ def main(argv: list[str] | None = None) -> int:
     p_pending.add_argument("--source", choices=["codex", "opencode", "kimi", "claude"], action="append", default=None,
                            help="harness to read (repeatable; default: auto-detect all present)")
     p_pending.add_argument("--json", action="store_true", help="emit JSON checkpoint usable by 'apply'")
+    p_pending.add_argument("--output", metavar="PATH", help="write the JSON checkpoint to PATH in UTF-8")
     p_pending.add_argument("--limit", type=int, default=0, help="max sessions per batch (0 = all)")
     p_pending.add_argument("--idle-seconds", type=_non_negative_int, default=0, metavar="N",
                            help="only include sessions unchanged for at least N seconds (0 = include active sessions)")
@@ -586,7 +597,17 @@ def main(argv: list[str] | None = None) -> int:
     p_status = sub.add_parser("status", help="show wiki and ingest state")
     p_status.set_defaults(func=cmd_status)
 
+    p_digest = sub.add_parser("digest", help="run a single round of harness-driven distillation")
+    p_digest.add_argument("--max-sessions", type=int, metavar="N", help="limit sessions in this run")
+    p_digest.add_argument("--idle-seconds", type=_non_negative_int, metavar="N",
+                          help="only process sessions idle for N seconds")
+    p_digest.add_argument("--only", choices=WORKERS, help="run a single worker without retries or fallback")
+    p_digest.add_argument("--workdir", default=".", help="working directory for the digest worker")
+    p_digest.set_defaults(func=digest)
+
     args = ap.parse_args(argv)
+    if args.command == "pending" and args.output and not args.json:
+        p_pending.error("--output requires --json")
     try:
         return args.func(args)
     except StateError as e:

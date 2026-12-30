@@ -1,6 +1,5 @@
-import fcntl
-import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -9,10 +8,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from super_memory import digest
+from super_memory.locks import file_lock
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
 
+@unittest.skipIf(os.name == "nt", "exercises the Unix compatibility scripts")
 class DigestWorkerTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tempdir = tempfile.TemporaryDirectory()
@@ -23,7 +25,6 @@ class DigestWorkerTests(unittest.TestCase):
         self.scripts.mkdir(parents=True)
         for source in SCRIPTS.glob("digest*.sh"):
             shutil.copy2(source, self.scripts / source.name)
-        shutil.copy2(SCRIPTS / "digest_worker.py", self.scripts / "digest_worker.py")
 
         self.home = self.root / "home"
         self.home.mkdir()
@@ -38,6 +39,7 @@ class DigestWorkerTests(unittest.TestCase):
         self.env = {
             "HOME": str(self.home),
             "PATH": str(self.bin),
+            "PYTHONPATH": str(SCRIPTS.parent / "src"),
             "SM_DIGEST_LOCK_FILE": str(self.root / "digest.lock"),
             "SM_TEST_PENDING_CALLS": str(self.pending_calls),
             "SM_TEST_WORKER_CALLS": str(self.worker_calls),
@@ -50,12 +52,13 @@ import os
 import sys
 import json
 with open(os.environ["SM_TEST_PENDING_CALLS"], "a") as calls:
-    calls.write(json.dumps(sys.argv[1:]) + "\\n")
+    calls.write(json.dumps(sys.argv[sys.argv.index("pending"):]) + "\\n")
 print(os.environ["SM_TEST_PENDING"])
 if os.environ["SM_TEST_PENDING_STATUS"] != "0":
     print("pending command failed", file=sys.stderr)
 sys.exit(int(os.environ["SM_TEST_PENDING_STATUS"]))
 """)
+        (self.repo / ".venv/bin/python").symlink_to(sys.executable)
 
     def write_executable(self, path: Path, source: str) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -76,10 +79,6 @@ with open(os.environ["SM_TEST_WORKER_CALLS"], "a") as calls:
     }}) + "\\n")
 """)
 
-    def stub_workers(self) -> None:
-        for worker in ("codex", "opencode", "kimi", "claude"):
-            self.record_worker(self.scripts / f"digest_{worker}.sh", worker)
-
     def run_script(self, name: str = "digest.sh", *args: str) -> subprocess.CompletedProcess:
         return subprocess.run(
             ["/bin/bash", str(self.scripts / name), *args],
@@ -99,8 +98,8 @@ with open(os.environ["SM_TEST_WORKER_CALLS"], "a") as calls:
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_pinned_workers_override_available_codex(self) -> None:
-        self.stub_workers()
-        self.record_worker(self.bin / "codex", "codex-cli")
+        for worker in digest.WORKERS:
+            self.record_worker(self.bin / worker, worker)
         for worker in ("codex", "opencode", "kimi", "claude"):
             with self.subTest(worker=worker):
                 self.env["SM_DIGEST_WORKER"] = worker
@@ -110,10 +109,9 @@ with open(os.environ["SM_TEST_WORKER_CALLS"], "a") as calls:
                 calls = self.read_calls(self.worker_calls)
                 self.assertEqual(len(calls), 1)
                 self.assertEqual(calls[0]["name"], worker)
-                self.assertEqual(calls[0]["args"], [])
+                self.assertTrue(calls[0]["args"][-1].startswith("super-memory digest "))
 
     def test_auto_preserves_codex_priority_and_forwards_limits(self) -> None:
-        self.stub_workers()
         for worker in ("codex", "opencode", "kimi", "claude"):
             self.record_worker(self.bin / worker, worker)
         for selector in (None, "auto"):
@@ -133,7 +131,6 @@ with open(os.environ["SM_TEST_WORKER_CALLS"], "a") as calls:
                 )
 
     def test_invalid_selector_fails_before_pending_or_dispatch(self) -> None:
-        self.stub_workers()
         self.env["SM_DIGEST_WORKER"] = "typo"
         self.env["SM_TEST_PENDING"] = json.dumps({"sessions": []})
         result = self.run_script()
@@ -143,9 +140,8 @@ with open(os.environ["SM_TEST_WORKER_CALLS"], "a") as calls:
         self.assertEqual(self.read_calls(self.worker_calls), [])
 
     def test_existing_lock_prevents_pending_and_dispatch(self) -> None:
-        self.stub_workers()
-        with Path(self.env["SM_DIGEST_LOCK_FILE"]).open("w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with file_lock(Path(self.env["SM_DIGEST_LOCK_FILE"]), blocking=False) as acquired:
+            self.assertTrue(acquired)
             result = self.run_script()
         self.assert_success(result)
         self.assertIn("another digest is running", result.stdout)
@@ -177,7 +173,7 @@ with open(os.environ["SM_TEST_WORKER_CALLS"], "a") as calls:
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0]["name"], "explicit")
         args = calls[0]["args"]
-        self.assertEqual(args[:6], ["run", "--title", "super-memory digest", "--dangerously-skip-permissions", "--dir", str(self.repo)])
+        self.assertEqual(args[:6], ["run", "--title", "super-memory digest", "--dangerously-skip-permissions", "--dir", str(self.repo.resolve())])
         self.assertIn("--idle-seconds 90", args[-1])
         self.assertIn("7", args[-1])
         self.assertEqual(self.read_calls(self.pending_calls)[0], ["pending", "--json", "--idle-seconds", "90", "--limit", "1"])
@@ -354,17 +350,14 @@ sys.exit(0 if attempt == {succeed_on!r} else {status})
         self.assertEqual([call["name"] for call in self.read_calls(self.worker_calls)], ["kimi"])
 
     def test_default_retry_delays_and_no_sleep_before_fallback(self) -> None:
-        spec = importlib.util.spec_from_file_location("digest_worker", SCRIPTS / "digest_worker.py")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
         with (
-            mock.patch.dict(module.os.environ, {"SM_DIGEST_MAX_SESSIONS": "5"}, clear=True),
-            mock.patch.object(module, "available", side_effect=lambda name: name == "kimi"),
-            mock.patch.object(module, "offsets", return_value={}),
-            mock.patch.object(module, "run_worker", side_effect=[1, 1, 1, 0]),
-            mock.patch.object(module.time, "sleep") as sleep,
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch.object(digest, "find_binary", side_effect=lambda name: name == "kimi"),
+            mock.patch.object(digest, "ready", return_value=True),
+            mock.patch.object(digest, "run_worker", side_effect=[1, 1, 1, 0]),
+            mock.patch.object(digest.time, "sleep") as sleep,
         ):
-            self.assertEqual(module.main("opencode", self.repo), 0)
+            self.assertEqual(digest.retry_workers("opencode", self.repo, [], self.home, 0, 5), 0)
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [300.0, 900.0])
 
     def test_partial_progress_reduces_fallback_session_budget(self) -> None:

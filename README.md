@@ -62,7 +62,7 @@ Mainstream memory solutions fall into three camps; super-memory takes the third 
 **Distillation at zero extra cost.**
 
 - Background workers decide what's worth remembering, riding on the harness subscription you already pay for — no extra LLM API key to apply for and guard
-- New tasks recall automatically; launchd / cron digests idle sessions in batches without adding an LLM call to the main conversation. Explicit remember/correction requests still write immediately
+- New tasks recall automatically. Scheduled jobs digest idle sessions in batches without adding an LLM call to the main conversation. Explicit remember/correction requests still write immediately.
 
 **Deterministic and controllable.**
 
@@ -76,7 +76,7 @@ Mainstream memory solutions fall into three camps; super-memory takes the third 
 Normal chat: write only the existing session log, no extra LLM on the hot path
                   │
                   ▼
-launchd / cron checks locally every 5 minutes
+The scheduler checks locally every 5 minutes
   ├─ no changes or session still active: exit with zero token cost
   └─ session idle for 10 minutes: start a background worker and digest in batches
                   │
@@ -114,9 +114,9 @@ Install super-memory from https://github.com/chaocai2001/super-memory by followi
 <summary>Agent instructions</summary>
 
 1. Check for Python >= 3.11. Prefer downloading and extracting [main.zip](https://github.com/chaocai2001/super-memory/archive/refs/heads/main.zip), which does not require Git; use Git when updating an existing repository. If the installation directory already exists, do not delete or overwrite it; ask the user first.
-2. Run `./install.sh` from the installation directory to install for every harness detected on the machine.
-3. The installer registers the launchd job on macOS: checks every 5 minutes, digests after 10 idle minutes, and catches up after login or wake. On Linux, ask for the user's consent before configuring periodic cron plus `@reboot` to run `scripts/digest.sh`. Verify the CLI with `.venv/bin/supermemory status` and confirm that the scheduled job is active.
-4. Loading the job may first run a regular catch-up capped at 5 sessions; large historical backfill still requires user confirmation. With confirmation, run `scripts/digest.sh --max-sessions 500`, check `~/.super-memory/digest.log`, and report the installation, scheduled-job, and initial-distillation results.
+2. In that directory, run `./install.sh` on macOS or Linux, or `py -3 .\install.py` in Windows PowerShell. The installer sets up every detected harness and starts scheduled digestion under the current account.
+3. Check the registered task and the first entry in `~/.super-memory/digest.log`. On Agent Runtime, also confirm that the container startup hook is configured for Pod replacement.
+4. The first scheduled check can process up to 5 idle sessions. Ask before running a large historical backfill. With confirmation, use the installed `supermemory digest --max-sessions 500` and report the result.
 
 </details>
 
@@ -125,7 +125,7 @@ Install super-memory from https://github.com/chaocai2001/super-memory by followi
 If super-memory is already installed, send this sentence to your agent:
 
 ```text
-Update my existing super-memory installation. Locate the installation directory and preserve my configuration, ~/.super-memory memory data, and local changes. If it is a Git repository, pull the latest main from https://github.com/chaocai2001/super-memory; otherwise ask me how to update it. Then run ./install.sh to refresh the local integrations and scheduled job, and verify the installation with .venv/bin/supermemory status. Do not overwrite local changes; ask me about any conflicts.
+Update my existing super-memory installation. Locate the installation directory and preserve my configuration, ~/.super-memory memory data, and local changes. If it is a Git repository, pull the latest main from https://github.com/chaocai2001/super-memory. Otherwise ask me how to update it. Run the documented installer for this OS, then check the scheduled job and run supermemory status with the installed CLI. Ask me about any conflicts.
 ```
 
 ### Manual installation
@@ -140,15 +140,25 @@ cd super-memory
 ./install.sh --harness=claude       # Claude Code only
 ```
 
-The install script performs, in order:
+In native Windows PowerShell, run this from the same checkout:
 
-1. Create `.venv` and install the `supermemory` CLI
-2. Install the skill per harness (codex → `~/.codex/skills/super-memory/`; opencode → `~/.config/opencode/skills/super-memory/`; Kimi Code → `${KIMI_CODE_HOME:-~/.kimi-code}/skills/super-memory/`; Claude Code → `${CLAUDE_CONFIG_DIR:-~/.claude}/skills/super-memory/`; trigger words: 记忆 / 消化积压 / 沉淀记忆 / remember / recall)
-3. Append the memory protocol block to each global instruction file (codex `~/.codex/AGENTS.md`; opencode `~/.config/opencode/AGENTS.md`; Kimi Code `${KIMI_CODE_HOME:-~/.kimi-code}/AGENTS.md`; Claude Code `${CLAUDE_CONFIG_DIR:-~/.claude}/CLAUDE.md`) — idempotent, marker-commented, safe to reinstall
-4. **[codex only]** Merge `~/.super-memory` into `[sandbox_workspace_write].writable_roots` in `~/.codex/config.toml` (idempotent; lets the codex sandbox write the memory directory directly, so memory updates don't trigger approvals — works around auto_review approval-service 503s)
-5. Register the launchd job `com.supermemory.digest` (checks every 5 minutes, digests after 10 idle minutes, catches up after login/wake; skip with `./install.sh --no-launchd`)
+```powershell
+py -3 .\install.py
+```
 
-Requirements: macOS (for the launchd job); on Linux the skill and protocol work as usual — run `scripts/digest.sh` from cron for scheduled digestion.
+The installer creates `.venv`, installs the CLI and selected Skills, adds the recall protocol to the harness's instruction file, and registers the scheduler. It adds the memory directory to Codex's `writable_roots` on regular user installations. Use `--no-scheduler` to install the CLI and Skills without changing scheduled tasks. `--no-launchd` is an alias. Python 3.11 or later with `venv` and an installed, configured harness CLI are required for distillation.
+
+### Agent Runtime
+
+Run `./install.sh` in a checkout on the PVC. The installer starts a background scheduler in the current Pod. If the platform mounts Codex's global instructions read-only, the installer writes the recall block to `$CODEX_CWD/AGENTS.md` and uses the runtime's Codex configuration.
+
+To resume after Pod replacement, add the following command to the container startup flow once. Use the real checkout path on the PVC and keep the same `HOME` and harness configuration in the rebuilt Pod. The command resumes an enabled installation and returns to the container startup flow.
+
+```bash
+if [ -f /app/super-memory-main/install.py ]; then
+    bash /app/super-memory-main/install.sh --resume
+fi
+```
 
 ## Usage
 
@@ -196,22 +206,24 @@ launchctl kickstart gui/$(id -u)/com.supermemory.digest  # trigger immediately
 launchctl print gui/$(id -u)/com.supermemory.digest      # check status
 ```
 
+On Windows, run a check and inspect the task in PowerShell:
+
+```powershell
+& .\.venv\Scripts\supermemory.exe digest --idle-seconds 600 --max-sessions 5
+Get-ScheduledTask -TaskName 'SuperMemoryDigest-*' | Get-ScheduledTaskInfo
+Get-Content "$env:USERPROFILE\.super-memory\digest.log" -Tail 30
+```
+
 - Codex skips inherited records before `subagent_history_start_ordinal` and keeps the child's own work. OpenCode sends only changed or new content. Renaming a session does not replay its messages. The first scan uses message and part timestamps to initialize fingerprints for old cursors. Subsequent scans can detect edits within the same millisecond.
-- `digest.sh` is the scheduler: it exits immediately when there is no ready backlog (zero token cost); with a backlog it selects codex, then opencode, Kimi Code, and Claude Code. Codex uses `--ephemeral` and Claude uses `--no-session-persistence`; every worker's first prompt starts with `super-memory digest`. Parsers also recognize historical worker prompts, while OpenCode retains title detection. Codex and OpenCode exclude worker descendants. Filtering happens during discovery for both `pending` and `ingest`, including sessions with saved cursors.
+- `supermemory digest` processes one round. It exits immediately when there is no ready backlog. With backlog, it selects Codex, OpenCode, Kimi Code, then Claude Code. Codex uses `--ephemeral`, Claude uses `--no-session-persistence`, and every worker's first prompt starts with `super-memory digest`. Parsers exclude these worker sessions from subsequent runs.
 - Internal [Super-RSI](https://github.com/chaocai2001/super-rsi) review, repair, and dedicated learning sessions are excluded: a first actual task beginning with `super-rsi review` / `super-rsi learning`, or a shell-tool invocation of `super-rsi auto`, excludes the entire session. Separate and combined context messages are removed before locating the actual task; OpenCode recognizes both JSON strings and literal quotes around multiline worker prompts. Saved incremental cursors do not bypass filtering. Ordinary discussion, printed examples, tool output, and prefixes in later user messages do not trigger exclusion.
 - Command detection reads raw tool arguments before transcript clipping, including long inputs. OpenCode checks inline content, external parts, and both legacy and current SQLite records. Codex and OpenCode also exclude descendants at every level. `apply` rechecks old checkpoints against source logs and discovery results, preventing excluded sessions from writing wiki content or advancing their cursors. The local static parser needs no [Super-RSI](https://github.com/chaocai2001/super-rsi) installation or CLI invocation. For dynamic calls that cannot be recognized statically, begin the dedicated learning session's first actual task with `super-rsi learning`. Previously written wiki content is preserved.
 - Set `SM_DIGEST_WORKER=opencode` to select a preferred worker; supported values are `auto` (default), `codex`, `opencode`, `kimi`, and `claude`. Each harness is attempted at most three times per run, stopping immediately on success. After the third failure, the scheduler switches to another installed harness using its own CLI and model configuration. All errors follow the same retry rule; quota exhaustion is no longer detected separately. Log sources still include all detected harnesses. Set `OPENCODE_MODEL=provider/model` to select the OpenCode background model. Reinstalling preserves the launchd worker selection, `OPENCODE_BIN`, and `OPENCODE_MODEL`.
 - After the first and second failures of the same worker, the scheduler waits 5 minutes and 15 minutes respectively; after the third failure it switches immediately. Set `SM_DIGEST_RETRY_BACKOFF_SECONDS=300,900` to change these delays. The single-instance lock and session budget are shared across retries and fallback. Failure counts are not persisted, so the next run starts with the preferred worker again. Historical `digest-quota.json` files are ignored. Running `digest_<harness>.sh` directly bypasses the scheduler, retries, and cross-harness fallback.
-- macOS: `StartCalendarInterval` runs every 5 minutes and coalesces missed runs after sleep; `RunAtLoad=true` catches up after login/load. The default `SM_DIGEST_IDLE_SECONDS=600` defers active sessions without advancing their cursors
-- Linux: after user confirmation, configure these cron entries (replace `REPO_DIR` with the installation directory); `@reboot` catches up after shutdown, while the single-instance lock prevents overlap:
-
-  ```cron
-  */5 * * * * SM_DIGEST_IDLE_SECONDS=600 SM_DIGEST_MAX_SESSIONS=5 /bin/bash REPO_DIR/scripts/digest.sh >> "$HOME/.super-memory/digest.log" 2>&1
-  @reboot SM_DIGEST_IDLE_SECONDS=600 SM_DIGEST_MAX_SESSIONS=5 /bin/bash REPO_DIR/scripts/digest.sh >> "$HOME/.super-memory/digest.log" 2>&1
-  ```
-
-- Work per round: launchd/cron defaults to at most 5 sessions; manual runs default to 50. `--max-sessions N` applies only to that run. You can also use `SM_DIGEST_MAX_SESSIONS` or `SM_DIGEST_BATCHES` (default 10 batches × 5 sessions)
-- Mutual exclusion: scheduled and manual `digest.sh` runs share `~/.super-memory/digest.lock`; a new trigger exits immediately when another worker is active
+- macOS uses the existing `com.supermemory.digest` LaunchAgent. Linux VM uses `systemctl --user list-timers supermemory-digest.timer` when the user systemd manager is available, or a managed block visible in `crontab -l` when cron is running. A user systemd timer starts when the user manager starts. Enable lingering if it must run before the first login. Remove any old, manually added digest cron entries when upgrading.
+- Windows Task Scheduler checks every five minutes and at login under the harness account. Agent Runtime checks while the Pod is running and uses the PVC on restart.
+- Scheduled runs check for at most 5 sessions that have been idle for at least 10 minutes. Manual runs default to 50 sessions. Use `--max-sessions N` or `SM_DIGEST_MAX_SESSIONS` to set the limit.
+- Scheduled and manual runs share `~/.super-memory/digest.lock`. A new trigger exits immediately if another worker is active.
 - Logs: `~/.super-memory/digest.log`
 - codex CLI lookup order: `CODEX_BIN` env var → PATH → `/Applications/ChatGPT.app/Contents/Resources/codex`; Kimi CLI lookup order: `KIMI_BIN` env var → PATH → `${KIMI_CODE_HOME:-~/.kimi-code}/bin/kimi`; Claude CLI lookup order: `CLAUDE_BIN` env var → PATH → `~/.local/bin/claude`
 - opencode CLI lookup order: `OPENCODE_BIN` env var → PATH → `~/.opencode/bin/opencode`, including scheduled jobs with a minimal PATH.
@@ -224,6 +236,7 @@ launchctl print gui/$(id -u)/com.supermemory.digest      # check status
   wiki/index.md          # global index, auto-rebuilt from front-matter
   wiki/log.md            # session timeline
   state.json             # incremental cursors (codex/Kimi Code/Claude Code = byte offset, OpenCode = content fingerprints and activity time; delete to rescan everything)
+  schedule.json          # scheduler settings and CLI paths
   digest.log             # scheduled-job log
   digest.lock            # scheduler mutex (the file may persist; the lock is held by the process)
 ```
@@ -233,12 +246,14 @@ All memory is plain markdown — edit it directly, manage it with git, or open i
 ## Uninstall
 
 ```bash
-./uninstall.sh                        # remove the launchd job, each harness's skill/protocol block, and the codex sandbox grant (memory data is kept)
+./uninstall.sh                        # remove the scheduled task and harness integrations, keeping memory data
 ./uninstall.sh --harness opencode     # remove only the opencode integration
 ./uninstall.sh --harness=kimi         # remove only the Kimi Code integration
 ./uninstall.sh --harness=claude       # remove only the Claude Code integration
 ./uninstall.sh --purge                # also delete the ~/.super-memory memory data and .venv
 ```
+
+Use `py -3 .\install.py --uninstall` on Windows. Add `--purge` on a full uninstall to delete the data and virtual environment as well.
 
 ## Troubleshooting
 
@@ -250,9 +265,9 @@ All memory is plain markdown — edit it directly, manage it with git, or open i
 | Kimi Code sessions not being digested | Confirm Kimi Code was included at install time (`./install.sh --harness=kimi`); inspect the backlog with `supermemory pending --source kimi`. For a custom data root, set `KIMI_CODE_HOME` or pass `--kimi-home`. Only the main Agent's `agents/main/wire.jsonl` is parsed; sub-Agent and digest-worker sessions are deliberately skipped |
 | Claude Code sessions not being digested | Confirm Claude Code was included at install time (`./install.sh --harness=claude`); inspect the backlog with `supermemory pending --source claude`. For a custom data root, set `CLAUDE_CONFIG_DIR` or pass `--claude-home`. Only main-Agent records in `projects/*/*.jsonl` are parsed; sidechains and digest-worker sessions are deliberately skipped |
 | 401 "API Key invalid or expired" when updating memory in Claude Code | Usually caused by calling `supermemory ingest` by mistake: it uses separate OpenAI-compatible API credentials and does not reuse Claude Code's OAuth or `apiKeyHelper`. Interactive sessions should only use the Skill protocol's `pending → ops → apply` path, not `ingest`; no extra API key is needed. If you intentionally use `ingest`, update `SUPER_MEMORY_BASE_URL/API_KEY/MODEL` |
-| The scheduled job didn't run | `launchctl print gui/$(id -u)/com.supermemory.digest` for the last exit code; check `~/.super-memory/digest.log` |
-| The repo moved | Re-run `./install.sh` (idempotent; refreshes all absolute paths) |
-| Want to rebuild all memory | Delete `~/.super-memory/state.json` (rescan history) or the whole `~/.super-memory/` (start over including the wiki) |
+| The scheduled job didn't run | Check the platform's task status and `~/.super-memory/digest.log`. Confirm the worker binary and model configuration are available under the scheduled user. |
+| The repo moved | Recreate the virtual environment and rerun the installer to refresh the registered paths. Update the Agent Runtime startup hook if needed. |
+| Want to rebuild all memory | Delete `~/.super-memory/state.json` to rescan history. To start over including the wiki, use a full uninstall with `--purge`, then reinstall. |
 
 ## Repository layout
 
@@ -266,7 +281,8 @@ src/super_memory/      # CLI implementation (standard library, zero dependencies
   wiki.py              #   page/index/log persistence
   search.py            #   keyword search and memory-block rendering
   distill.py           #   OpenAI-compatible API distillation (alternative ingest path; LLM config falls back env → codex/opencode/Kimi Code config)
-  cli.py               #   pending/apply/inject/search/status/ingest
+  cli.py               #   CLI commands, including digest
+  digest.py            #   shared per-round digest entry point
 codex/                 # codex harness templates
   SKILL.md             #   codex skill (absolute paths rendered at install time)
   AGENTS.snippet.md    #   codex AGENTS.md protocol-block template
@@ -280,20 +296,17 @@ claude/                # Claude Code harness templates
   SKILL.md
   CLAUDE.snippet.md
 scripts/
-  digest.sh            # scheduled-digestion dispatcher (launchd entry point)
-  digest_codex.sh      # codex digestion worker
-  digest_opencode.sh   # opencode digestion worker
-  digest_kimi.sh       # Kimi Code digestion worker
-  digest_claude.sh     # Claude Code digestion worker
+  digest*.sh           # Unix compatibility wrappers for the digest command
+  schedule.py          # platform scheduling and runtime resume
   codex_config.py      # idempotent config.toml sandbox-grant merge (shared by install/uninstall)
-  com.supermemory.digest.plist  # launchd template
-install.sh / uninstall.sh   # --harness codex|opencode|kimi|claude|all
+install.py             # cross-platform installer and uninstaller
+install.sh / uninstall.sh   # Unix wrappers
 ```
 
 ## Design boundaries (deliberately not done)
 
 - No vector database / embeddings — keyword search (with multiple rephrased queries per call, the LLM caller bridging semantics) is enough at page scale; `search.py` is the extension point
-- Harness adapter isolation — each harness is its own `parser_<harness>.py` + `<harness>/` templates + `digest_<harness>.sh`, with no cross-references; add the same set of files for a new harness
+- Each harness has its own parser and Skill template. The shared digest entry point invokes its installed CLI.
 - No Web UI — the wiki is markdown
 
 ## License

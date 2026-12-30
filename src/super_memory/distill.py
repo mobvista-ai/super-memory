@@ -71,7 +71,7 @@ def _opencode_llm_defaults() -> dict:
         if not path.is_file():
             continue
         try:
-            cfg = json.loads(_strip_jsonc(path.read_text()))
+            cfg = json.loads(_strip_jsonc(path.read_text(encoding="utf-8-sig")))
         except (json.JSONDecodeError, OSError):
             continue
         if cfg:
@@ -104,7 +104,8 @@ def _opencode_llm_defaults() -> dict:
         api_key = os.environ.get(m.group(1), "")
     if not api_key:
         try:
-            auth = json.loads((Path.home() / ".local" / "share" / "opencode" / "auth.json").read_text())
+            auth_path = Path.home() / ".local" / "share" / "opencode" / "auth.json"
+            auth = json.loads(auth_path.read_text(encoding="utf-8-sig"))
             entry = auth.get(provider_name) or {}
             api_key = entry.get("key") or ""
         except (json.JSONDecodeError, OSError):
@@ -116,7 +117,7 @@ def _kimi_llm_defaults() -> dict:
     """Read OpenAI-compatible settings from Kimi Code config without using OAuth credentials."""
     kimi_home = Path(os.environ.get("KIMI_CODE_HOME") or Path.home() / ".kimi-code")
     try:
-        cfg = tomllib.loads((kimi_home / "config.toml").read_text())
+        cfg = tomllib.loads((kimi_home / "config.toml").read_text(encoding="utf-8-sig"))
     except (tomllib.TOMLDecodeError, OSError):
         return {}
     alias = cfg.get("default_model", "")
@@ -138,7 +139,7 @@ def _kimi_llm_defaults() -> dict:
 def _codex_llm_defaults() -> dict:
     home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     try:
-        cfg = tomllib.loads((home / "config.toml").read_text())
+        cfg = tomllib.loads((home / "config.toml").read_text(encoding="utf-8-sig"))
     except (tomllib.TOMLDecodeError, OSError):
         return {}
     provider = (cfg.get("model_providers") or {}).get(cfg.get("model_provider", ""), {})

@@ -11,6 +11,7 @@ from pathlib import Path
 PROJECT = Path(__file__).resolve().parents[1]
 
 
+@unittest.skipIf(os.name == "nt", "exercises the Unix compatibility scripts")
 class InstallTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -18,9 +19,9 @@ class InstallTests(unittest.TestCase):
         root = Path(temp.name)
         self.repo = root / "repo"
         self.repo.mkdir()
-        for name in ("install.sh", "uninstall.sh"):
+        for name in ("install.py", "install.sh", "uninstall.sh"):
             shutil.copy2(PROJECT / name, self.repo / name)
-        for name in ("codex", "opencode", "kimi", "claude", "scripts"):
+        for name in ("codex", "opencode", "kimi", "claude", "scripts", "src"):
             shutil.copytree(PROJECT / name, self.repo / name)
 
         self.profile = root / "Codex & Work"
@@ -35,9 +36,6 @@ class InstallTests(unittest.TestCase):
             path.chmod(0o755)
         (venv_bin / "python").symlink_to(sys.executable)
         (mocks / "python3").symlink_to(sys.executable)
-        uname = mocks / "uname"
-        uname.write_text("#!/bin/sh\necho Darwin\n")
-        uname.chmod(0o755)
         self.env = {
             "PATH": os.pathsep.join((str(mocks), os.defpath)),
             "HOME": str(self.home),
@@ -50,6 +48,7 @@ class InstallTests(unittest.TestCase):
             capture_output=True, text=True, timeout=10,
         )
 
+    @unittest.skipUnless(sys.platform == "darwin", "uses launchd")
     def test_mixed_selector_forms_and_custom_launchd_profile(self):
         installed = self.run_script("install.sh", "--harness", "codex", "--harness=kimi")
         self.assertEqual(installed.returncode, 0, installed.stderr)

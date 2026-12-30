@@ -150,7 +150,7 @@ def _iso(ms: int | float | None) -> str:
 
 def _load_json(path: Path) -> dict | None:
     try:
-        return json.loads(path.read_text())
+        return json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError):
         return None
 
@@ -389,7 +389,7 @@ def split_db_key(key: str) -> tuple[Path, str]:
 
 
 def _connect(db_path: Path) -> sqlite3.Connection:
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    conn = sqlite3.connect(f"{db_path.absolute().as_uri()}?mode=ro", uri=True)
     conn.execute("BEGIN")  # All schema, cursor, and transcript reads share one snapshot.
     return conn
 
